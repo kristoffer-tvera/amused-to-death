@@ -37,7 +37,7 @@ public static class ApplicationEndpoints
         group
             .MapGet(
                 "/{id:int}",
-                async (
+                async Task<IResult> (
                     int id,
                     string? auth,
                     ApplicationRepository repo,
@@ -50,7 +50,8 @@ public static class ApplicationEndpoints
                     var effectiveAuth = user.IsAuthenticated ? null : auth;
                     if (!user.IsAuthenticated && string.IsNullOrEmpty(auth))
                     {
-                        return Results.Ok<ApplicationDetail?>(null);
+                        // No session and no edit token: the frontend redirects to login on 401.
+                        return Results.Unauthorized();
                     }
                     var result = await repo.GetAsync(id, effectiveAuth, ct);
                     return Results.Ok(result);
@@ -134,7 +135,7 @@ public static class ApplicationEndpoints
                         // First version: only a view link (no previous version to diff).
                         var title =
                             $"New app! ({body.Name} - {body.Server}) — "
-                            + $"[view]({baseUrl}/app/{inserted.Id}?v=1)";
+                            + $"[view]({baseUrl}/app/{inserted.Id})";
                         await webhooks.SendAsync(options.Value.Webhooks.Recruitment, title, ct: ct);
                         return Results.Ok(inserted);
                     }
@@ -160,14 +161,14 @@ public static class ApplicationEndpoints
                     // Still report success to the client so the UX is unchanged.
                     if (updated.Changed)
                     {
-                        // Two clickable links: the snapshot just created, and a diff of the
-                        // previous version against the new one.
-                        var viewUrl = $"{baseUrl}/app/{updated.Id}?v={updated.NewVersionNo}";
+                        // Two clickable links: the app (always latest, so no ?v=), and a diff
+                        // of the previous version against the new one.
+                        var viewUrl = $"{baseUrl}/app/{updated.Id}";
                         var diffUrl =
                             $"{baseUrl}/app/{updated.Id}/diff?from={updated.PreviousVersionNo}&to={updated.NewVersionNo}";
                         var title =
                             $"App update! ({body.Name} - {body.Server}) — "
-                            + $"[view this version]({viewUrl}) · [see the diff]({diffUrl})";
+                            + $"[view]({viewUrl}) · [see the diff]({diffUrl})";
                         await webhooks.SendAsync(options.Value.Webhooks.Recruitment, title, ct: ct);
                     }
 

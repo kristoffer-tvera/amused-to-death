@@ -354,9 +354,25 @@ export async function getApps() {
     return getJson<ApplicationSummary[]>(`/applications`);
 }
 
+// Thrown by the application reads when the backend answers 401 (no session and
+// no valid edit token), so pages can send the user to login.
+export class UnauthorizedError extends Error {
+    constructor() {
+        super("Unauthorized");
+    }
+}
+
+async function getJsonOrUnauthorized<T>(url: string): Promise<T> {
+    const res = await get(url);
+    if (res.status === 401) throw new UnauthorizedError();
+    return res.json() as Promise<T>;
+}
+
 export async function getApp(id: number, auth?: string) {
     const query = auth ? `?auth=${encodeURIComponent(auth)}` : "";
-    return getJson<ApplicationDetail | null>(`/applications/${id}${query}`);
+    return getJsonOrUnauthorized<ApplicationDetail | null>(
+        `/applications/${id}${query}`,
+    );
 }
 
 // Reviewer-only: the revision history for an application, newest first.
@@ -367,7 +383,7 @@ export async function listAppVersions(id: number) {
 // Reviewer-only: a single immutable snapshot by version number. Returns null
 // when the application or that version number does not exist.
 export async function getAppVersion(id: number, versionNo: number) {
-    return getJson<ApplicationVersion | null>(
+    return getJsonOrUnauthorized<ApplicationVersion | null>(
         `/applications/${id}/versions/${versionNo}`,
     );
 }

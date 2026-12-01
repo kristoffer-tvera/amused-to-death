@@ -4,6 +4,7 @@ import {
     Button,
     Card,
     CardContent,
+    Chip,
     CircularProgress,
     Divider,
     Link,
@@ -15,8 +16,12 @@ import { useRoute } from "wouter";
 import {
     getApp,
     getAppVersion,
+    getBattleNetLoginUrl,
+    listAppVersions,
     processApplication,
+    UnauthorizedError,
     type ApplicationDetail,
+    type ApplicationVersionSummary,
 } from "../api/endpoints";
 import { useAuth } from "../context/AuthContext";
 
@@ -46,8 +51,9 @@ export default function AppView() {
     const versionParam = Number(searchParams.get("v"));
     const versionNo =
         Number.isInteger(versionParam) && versionParam > 0 ? versionParam : null;
-    const { isAdmin } = useAuth();
+    const { isAdmin, isAuthenticated } = useAuth();
 
+    const [versions, setVersions] = useState<ApplicationVersionSummary[]>([]);
     const [app, setApp] = useState<ApplicationDetail | null>(null);
     const [loading, setLoading] = useState(true);
     const [editing, setEditing] = useState(false);
@@ -86,9 +92,29 @@ export default function AppView() {
             .then((data) => {
                 setApp(data);
                 setForm(toForm(data));
+                setLoading(false);
             })
-            .finally(() => setLoading(false));
+            .catch((err) => {
+                // 401: not logged in and no valid edit link -> send to login.
+                if (err instanceof UnauthorizedError) {
+                    window.location.href = getBattleNetLoginUrl();
+                    return;
+                }
+                setApp(null);
+                setLoading(false);
+            });
     }, [id, authToken, versionNo]);
+
+    // Version history chips are a reviewer feature: only fetched when logged in.
+    useEffect(() => {
+        if (!id || !isAuthenticated) {
+            setVersions([]);
+            return;
+        }
+        listAppVersions(Number(id))
+            .then((v) => setVersions(Array.isArray(v) ? v : []))
+            .catch(() => setVersions([]));
+    }, [id, isAuthenticated, app?.change_date]);
 
     // Editing always targets the live application, so a pinned historical
     // version is never editable — you can only edit "latest".
@@ -222,6 +248,46 @@ export default function AppView() {
     return (
         <Card sx={{ maxWidth: 700, mx: "auto", width: "100%" }}>
             <CardContent>
+                {versions.length > 0 && (
+                    <Box
+                        sx={{
+                            display: "flex",
+                            gap: 1,
+                            flexWrap: "wrap",
+                            alignItems: "center",
+                            mb: 2,
+                        }}
+                    >
+                        <Typography variant="caption" color="text.secondary">
+                            Versions:
+                        </Typography>
+                        <Chip
+                            label="Latest"
+                            size="small"
+                            color={versionNo ? "default" : "primary"}
+                            variant={versionNo ? "outlined" : "filled"}
+                            component="a"
+                            href={`/app/${id}`}
+                            clickable
+                        />
+                        {versions.map((v) => {
+                            const active = versionNo === v.version_no;
+                            return (
+                                <Chip
+                                    key={v.version_no}
+                                    label={`v${v.version_no}`}
+                                    title={v.version_date}
+                                    size="small"
+                                    color={active ? "primary" : "default"}
+                                    variant={active ? "filled" : "outlined"}
+                                    component="a"
+                                    href={`/app/${id}?v=${v.version_no}`}
+                                    clickable
+                                />
+                            );
+                        })}
+                    </Box>
+                )}
                 {versionNo && (
                     <Alert severity="info" sx={{ mb: 2 }}>
                         Viewing version {versionNo} (a historical snapshot). This
