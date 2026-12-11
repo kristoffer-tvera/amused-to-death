@@ -131,9 +131,12 @@ public sealed class BattleNetService
     /// map on failure. Uses the app-level client-credentials token (the roster
     /// lives in the Game Data API, not the user profile API).
     /// </summary>
-    public async Task<IReadOnlyDictionary<string, int>> GetGuildRanksAsync(string realmSlug, string guildName, CancellationToken ct = default)
+    public async Task<IReadOnlyDictionary<string, int>> GetGuildRanksAsync(CancellationToken ct = default)
     {
-        var guildSlug = Slugify(guildName);
+        // A guild lives on exactly one (home) realm; members on connected realms are still
+        // listed in that roster. Always query the configured home realm, never a character's realm.
+        var realmSlug = _options.GuildRealmSlug;
+        var guildSlug = Slugify(_options.GuildName);
         var cacheKey = $"guild-ranks:{realmSlug}:{guildSlug}";
         if (_cache.TryGetValue(cacheKey, out IReadOnlyDictionary<string, int>? cached) && cached is not null)
         {
@@ -156,7 +159,9 @@ public sealed class BattleNetService
         using var response = await CreateClient().SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
         {
-            _logger.LogWarning("Guild roster fetch failed with {Status}", (int)response.StatusCode);
+            _logger.LogWarning(
+                "Guild roster fetch failed with {Status} for {Realm}/{Guild}",
+                (int)response.StatusCode, realmSlug, guildSlug);
             return new Dictionary<string, int>();
         }
 
@@ -176,6 +181,7 @@ public sealed class BattleNetService
             }
         }
 
+        _logger.LogInformation("Guild roster loaded for {Realm}/{Guild}: {Count} members", realmSlug, guildSlug, ranks.Count);
         _cache.Set(cacheKey, (IReadOnlyDictionary<string, int>)ranks,
             new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = RosterCacheTtl });
         return ranks;

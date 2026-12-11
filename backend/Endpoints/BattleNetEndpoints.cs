@@ -35,11 +35,7 @@ public static class BattleNetEndpoints
                 ) =>
                 {
                     var bn = options.Value.BattleNet;
-                    var ranks = await gameData.GetGuildRanksAsync(
-                        bn.GuildRealmSlug,
-                        bn.GuildName,
-                        ct
-                    );
+                    var ranks = await gameData.GetGuildRanksAsync(ct);
                     if (ranks.Count == 0)
                     {
                         return Results.Json(

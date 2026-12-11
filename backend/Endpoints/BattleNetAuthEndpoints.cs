@@ -24,6 +24,8 @@ namespace AmusedToDeath.Api.Endpoints;
 /// </summary>
 public static class BattleNetAuthEndpoints
 {
+    private const string LogCategory = "BattleNetAuth";
+
     private static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(30);
     private static readonly TimeSpan PendingCookieLifetime = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan OAuthStateLifetime = TimeSpan.FromMinutes(10);
@@ -66,11 +68,14 @@ public static class BattleNetAuthEndpoints
                     AuditLogService audit,
                     CharacterRepository characters,
                     IOptions<AppOptions> options,
+                    ILoggerFactory loggerFactory,
                     CancellationToken ct
                 ) =>
                 {
+                    var log = loggerFactory.CreateLogger(LogCategory);
                     if (!TryValidateOAuthState(ctx, state, out var forceReimport))
                     {
+                        log.LogWarning("Battle.net callback rejected: invalid or missing OAuth state");
                         return Results.Json(
                             new { error = "Invalid OAuth state" },
                             statusCode: StatusCodes.Status400BadRequest
@@ -88,6 +93,7 @@ public static class BattleNetAuthEndpoints
                     var accessToken = await bnet.ExchangeCodeAsync(code, ct);
                     if (accessToken is null)
                     {
+                        log.LogWarning("Battle.net callback: code exchange failed");
                         return Results.Json(
                             new { error = "Battle.net login failed" },
                             statusCode: StatusCodes.Status401Unauthorized
@@ -97,6 +103,7 @@ public static class BattleNetAuthEndpoints
                     var identity = await bnet.GetIdentityAsync(accessToken, ct);
                     if (identity is null)
                     {
+                        log.LogWarning("Battle.net callback: could not read account identity");
                         return Results.Json(
                             new { error = "Could not read Battle.net account" },
                             statusCode: StatusCodes.Status401Unauthorized
@@ -126,13 +133,18 @@ public static class BattleNetAuthEndpoints
                             .ToList();
                         var bestRank = await BestGuildRankAsync(
                             gameData,
-                            bnet.GuildName,
                             ownedInGuild,
                             ct
                         );
 
                         if (bestRank == int.MaxValue)
                         {
+                            log.LogWarning(
+                                "Login denied (returning user) for {BattleTag}: none of {InGuildCandidates} owned of {MaxLevel} max-level characters found in guild roster",
+                                identity.BattleTag,
+                                ownedInGuild.Count,
+                                maxLevelChars.Count
+                            );
                             return Results.Redirect(
                                 options.Value.FrontendBaseUrl + "/?error=not-in-guild"
                             );
@@ -147,6 +159,12 @@ public static class BattleNetAuthEndpoints
                             ct
                         );
                         sessions.WriteCookie(ctx.Response, sessionToken, SessionLifetime);
+                        log.LogInformation(
+                            "Login succeeded (returning user) for {BattleTag}, admin={Admin}, bestRank={Rank}",
+                            identity.BattleTag,
+                            admin,
+                            bestRank
+                        );
                         audit.Record(
                             "auth.login.succeeded",
                             "battle_net",
@@ -173,6 +191,12 @@ public static class BattleNetAuthEndpoints
                         )
                     );
                     WritePendingCookie(ctx.Response, pendingToken);
+                    log.LogInformation(
+                        "Login for {BattleTag} sent to character picker (reimport={Reimport}, {Count} max-level characters)",
+                        identity.BattleTag,
+                        forceReimport,
+                        maxLevelChars.Count
+                    );
                     return Results.Redirect(options.Value.FrontendBaseUrl + "/bnet/pick");
                 }
             )
@@ -187,9 +211,11 @@ public static class BattleNetAuthEndpoints
                     BattleNetAuthService bnet,
                     BattleNetService gameData,
                     PendingLoginStore pending,
+                    ILoggerFactory loggerFactory,
                     CancellationToken ct
                 ) =>
                 {
+                    var log = loggerFactory.CreateLogger(LogCategory);
                     var login = ReadPending(ctx, pending);
                     if (login is null)
                     {
@@ -201,16 +227,22 @@ public static class BattleNetAuthEndpoints
 
                     // Resolve guild membership from the cached guild roster (one call for
                     // all characters, rather than one profile fetch per character).
+                    // The guild lives on one home realm; members on connected realms
+                    // (e.g. Kazzak) are still in that roster, so fetch it once.
+                    var ranks = await gameData.GetGuildRanksAsync(ct);
                     foreach (var c in login.Characters)
                     {
-                        var ranks = await gameData.GetGuildRanksAsync(
-                            c.RealmSlug,
-                            bnet.GuildName,
-                            ct
-                        );
                         c.InGuild = ranks.ContainsKey(c.Name);
                         c.Guild = c.InGuild ? bnet.GuildName : null;
                     }
+
+                    log.LogInformation(
+                        "Picker for {BattleTag}: {InGuild}/{Total} characters in guild (roster size {Roster})",
+                        login.BattleTag,
+                        login.Characters.Count(c => c.InGuild),
+                        login.Characters.Count,
+                        ranks.Count
+                    );
 
                     var payload = new BattleNetCharacterList
                     {
@@ -242,9 +274,11 @@ public static class BattleNetAuthEndpoints
                     AuditLogService audit,
                     CharacterRepository characters,
                     IOptions<AppOptions> options,
+                    ILoggerFactory loggerFactory,
                     CancellationToken ct
                 ) =>
                 {
+                    var log = loggerFactory.CreateLogger(LogCategory);
                     var login = ReadPending(ctx, pending);
                     if (login is null)
                     {
@@ -302,10 +336,15 @@ public static class BattleNetAuthEndpoints
                     // Admin status = best rank among the chosen guild characters is within
                     // the configured admin cutoff. Requiring only one guild character to
                     // match matches the "at least one" membership rule.
-                    var bestRank = await BestGuildRankAsync(gameData, bnet.GuildName, resolved, ct);
+                    var bestRank = await BestGuildRankAsync(gameData, resolved, ct);
 
                     if (bestRank == int.MaxValue)
                     {
+                        log.LogWarning(
+                            "Import denied for {BattleTag}: none of picks [{Picks}] found in guild roster",
+                            login.BattleTag,
+                            string.Join(", ", resolved.Select(c => $"{c.Name}-{c.RealmSlug}"))
+                        );
                         return Results.Json(
                             new
                             {
@@ -371,6 +410,13 @@ public static class BattleNetAuthEndpoints
                         login.Sub,
                         $"count={ids.Length}; main_character_id={mainId}"
                     );
+                    log.LogInformation(
+                        "Login succeeded (import) for {BattleTag}: {Count} characters, admin={Admin}, bestRank={Rank}",
+                        login.BattleTag,
+                        ids.Length,
+                        isAdmin,
+                        bestRank
+                    );
                     ClearPendingCookie(ctx.Response);
                     pending.Remove(ReadPendingToken(ctx)!);
 
@@ -395,28 +441,23 @@ public static class BattleNetAuthEndpoints
 
     /// <summary>
     /// Best (lowest) guild rank across the given characters, or int.MaxValue if
-    /// none are in the guild. Guild rosters are per-realm, so characters are
-    /// grouped by realm slug and each realm's roster is fetched once (cached in
-    /// the service). This keeps the "at least one character in the guild" rule
-    /// working even when a user's characters span multiple realms.
+    /// none are in the guild. The guild has a single roster on its home realm
+    /// (members on connected realms are included), so it is fetched once
+    /// (cached in the service) and each character is looked up by name.
     /// </summary>
     private static async Task<int> BestGuildRankAsync(
         BattleNetService gameData,
-        string guildName,
         IEnumerable<BattleNetCharacter> chars,
         CancellationToken ct
     )
     {
         var bestRank = int.MaxValue;
-        foreach (var byRealm in chars.GroupBy(c => c.RealmSlug, StringComparer.OrdinalIgnoreCase))
+        var ranks = await gameData.GetGuildRanksAsync(ct);
+        foreach (var c in chars)
         {
-            var ranks = await gameData.GetGuildRanksAsync(byRealm.Key, guildName, ct);
-            foreach (var c in byRealm)
+            if (ranks.TryGetValue(c.Name, out var rank) && rank < bestRank)
             {
-                if (ranks.TryGetValue(c.Name, out var rank) && rank < bestRank)
-                {
-                    bestRank = rank;
-                }
+                bestRank = rank;
             }
         }
         return bestRank;
